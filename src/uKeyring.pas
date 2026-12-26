@@ -155,7 +155,8 @@ type
 function KeyringStore(const account, labelText, password: string; out why: string): Boolean;
 var
   t, err: Pointer;
-  key: AnsiString;
+  key, name: AnsiString;
+  own: TSchema;
 begin
   Result := False;
   why := 'libsecret is not installed';
@@ -164,7 +165,10 @@ begin
   key := account;
   t := Attributes(key);
   err := nil;
-  Result := (secret_store(@Schema, t, nil, PAnsiChar(AnsiString(labelText)), PAnsiChar(AnsiString(password)), nil, @err) <> 0) and (err = nil);
+  name := KeyringSchema;
+  own := Schema;
+  own.Name := PAnsiChar(name);
+  Result := (secret_store(@own, t, nil, PAnsiChar(AnsiString(labelText)), PAnsiChar(AnsiString(password)), nil, @err) <> 0) and (err = nil);
   if err <> nil then
   begin
     why := StrPas(PGError(err)^.Message);
