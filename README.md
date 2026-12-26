@@ -9,6 +9,9 @@ The database layer of the MK programs: connections to PostgreSQL and SQLite, SQL
 | `uDbSession` | the connection, the same for every database |
 | `uDbPg` | PostgreSQL through `libpq`, loaded when first used |
 | `uDbLite` | SQLite files, the library loaded when first used |
+| `uDbCatalog` | tables and views: columns, keys, indexes, foreign keys, checks, triggers |
+| `uDbConnList` | the list of saved connections, never with a password |
+| `uKeyring` | passwords in the desktop's keyring (libsecret); set `KeyringSchema` for each program |
 
 A session stays open and is used by one thread at a time; `Cancel` may be called from another. A program with threads needs `cthreads` first in its main `uses`.
 
@@ -20,7 +23,7 @@ s.Run('select name from t where id = $1', params, @Take, cols);
 
 `make test` runs everything. The PostgreSQL tests use a server of their own, made and removed by `tools/testdb.sh`; your own servers are never touched. Without the programs they are skipped and say so.
 
-**State (2026-12-25):** PostgreSQL and SQLite sessions work and are tested with PostgreSQL 17. MariaDB, the catalogue of tables and the list of connections are to come.
+**State (2026-12-26):** PostgreSQL and SQLite sessions, the catalogue and the list of connections work and are tested with PostgreSQL 17. MariaDB is to come.
 
 Not yet there, and needed before mkcalc can use it: an SQLite session that only reads refuses writing, but does not refuse `ATTACH` or `PRAGMA` as mksheet does.
 
