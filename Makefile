@@ -7,6 +7,7 @@ FLAGS = -v0 -l- -gl -FEbuild -FUbuild -Fusrc
 test:
 	@mkdir -p build
 	@$(FPC) $(FLAGS) tests/sqltext_test.pas >/dev/null && build/sqltext_test
+	@$(FPC) $(FLAGS) tests/connlist_test.pas >/dev/null && build/connlist_test
 	@$(FPC) $(FLAGS) tests/session_test.pas >/dev/null && tools/testdb.sh run build/session_test
 	@tests/deadline.sh build/session_test
 	@$(FPC) $(FLAGS) tests/catalog_test.pas >/dev/null && tools/testdb.sh run build/catalog_test

@@ -431,11 +431,11 @@ begin
   mysql_options(Result, OptConnectTimeout, @timeout);
   mysql_options(Result, OptCharset, PAnsiChar('utf8mb4'));
   mysql_options(Result, OptLocalInfile, @off);      { a server must not be able to ask for our files }
-  enforce := (conn.SslMode = 'require') or (conn.SslMode = 'verify-full');
+  enforce := (conn.SslMode = 'require') or (conn.SslMode = 'verify-ca') or (conn.SslMode = 'verify-full');
   if enforce then mysql_ssl_set(Result, nil, nil, nil, nil, nil);
   if conn.SslMode <> '' then             { '': as the library does, which may check the certificate by itself }
   begin
-    verify := Ord(conn.SslMode = 'verify-full');
+    verify := Ord((conn.SslMode = 'verify-ca') or (conn.SslMode = 'verify-full'));
     mysql_options(Result, OptVerifyServerCert, @verify);
   end;
   if mysql_real_connect(Result, Z(conn.Host), Z(conn.User), Z(password), Z(conn.Database), conn.Port, nil, FoundRows) = nil then

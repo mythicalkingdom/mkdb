@@ -11,8 +11,8 @@ The database layer of the MK programs: connections to PostgreSQL, MariaDB and SQ
 | `uDbMy` | MariaDB and MySQL through `libmariadb`, loaded when first used; values are written into the SQL as hex text or checked digits |
 | `uDbLite` | SQLite files, the library loaded when first used |
 | `uDbCatalog` | tables and views: columns, keys, indexes, foreign keys, checks, triggers |
-| `uDbConnList` | the list of saved connections, never with a password |
-| `uKeyring` | passwords in the desktop's keyring (libsecret); set `KeyringSchema` for each program |
+| `uDbConnList` | the list of saved connections, one for all the programs (`~/.config/mk/connections.ini`), never with a password; their passwords in the keyring |
+| `uKeyring` | passwords in the desktop's keyring (libsecret) |
 
 A session stays open and is used by one thread at a time; `Cancel` may be called from another. A program with threads needs `cthreads` first in its main `uses`.
 

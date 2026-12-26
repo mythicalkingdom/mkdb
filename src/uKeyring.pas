@@ -25,7 +25,7 @@ interface
 
 var
   { the program's own name for its passwords, set before the first use }
-  KeyringSchema: AnsiString = 'org.mythicalkingdom.mkdb.Database';
+  KeyringSchema: AnsiString = 'org.mythicalkingdom.mk.Database';      { one for the MK programs, as their list is }
 
 function KeyringAvailable: Boolean;
 { '' when there is none, or no keyring }
@@ -33,6 +33,9 @@ function KeyringLookup(const account: string): string;
 { why: what the keyring said when it did not take it }
 function KeyringStore(const account, labelText, password: string; out why: string): Boolean;
 procedure KeyringForget(const account: string);
+{ the same under another program's name: passwords kept before the programs shared one }
+function KeyringLookupAs(const schemaName, account: string): string;
+procedure KeyringForgetAs(const schemaName, account: string);
 
 implementation
 
@@ -116,18 +119,22 @@ begin
   g_hash_table_insert(Result, PAnsiChar('account'), PAnsiChar(account));      { account lives as long as the table }
 end;
 
-function KeyringLookup(const account: string): string;
+function KeyringLookupAs(const schemaName, account: string): string;
 var
   t, err: Pointer;
   p: PAnsiChar;
-  key: AnsiString;
+  key, name: AnsiString;
+  other: TSchema;
 begin
   Result := '';
   if not KeyringAvailable then exit;
   key := account;
+  name := schemaName;
   t := Attributes(key);
   err := nil;
-  p := secret_lookup(@Schema, t, nil, @err);
+  other := Schema;
+  other.Name := PAnsiChar(name);
+  p := secret_lookup(@other, t, nil, @err);
   if p <> nil then
   begin
     Result := StrPas(p);
@@ -166,18 +173,32 @@ begin
   g_hash_table_unref(t);
 end;
 
-procedure KeyringForget(const account: string);
+procedure KeyringForgetAs(const schemaName, account: string);
 var
   t, err: Pointer;
-  key: AnsiString;
+  key, name: AnsiString;
+  other: TSchema;
 begin
   if not KeyringAvailable then exit;
   key := account;
+  name := schemaName;
   t := Attributes(key);
   err := nil;
-  secret_clear(@Schema, t, nil, @err);
+  other := Schema;
+  other.Name := PAnsiChar(name);
+  secret_clear(@other, t, nil, @err);
   if err <> nil then g_error_free(err);
   g_hash_table_unref(t);
+end;
+
+function KeyringLookup(const account: string): string;
+begin
+  Result := KeyringLookupAs(KeyringSchema, account);
+end;
+
+procedure KeyringForget(const account: string);
+begin
+  KeyringForgetAs(KeyringSchema, account);
 end;
 
 {$ELSE}
@@ -190,6 +211,15 @@ end;
 function KeyringLookup(const account: string): string;
 begin
   Result := '';
+end;
+
+function KeyringLookupAs(const schemaName, account: string): string;
+begin
+  Result := '';
+end;
+
+procedure KeyringForgetAs(const schemaName, account: string);
+begin
 end;
 
 function KeyringStore(const account, labelText, password: string; out why: string): Boolean;
