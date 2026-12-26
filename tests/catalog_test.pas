@@ -53,6 +53,7 @@ begin
   Check((t.Columns[2].Kind = dkDecimal) and (t.Columns[0].Kind = dkInteger), name + ': kinds');
   Check((Length(t.Key) = 1) and (t.Key[0] = 0) and (t.Columns[0].NotNull), name + ': key');
   Check((Length(t.Indexed) = 1) and (t.Indexed[0] = 'name'), name + ': index');
+  Check((Length(t.IndexText) = 1) and (Pos('index thing_name: ', t.IndexText[0]) = 1) and (Pos('(name)', t.IndexText[0]) > 0), name + ': index in full');
   Check(Length(t.Checks) = 2, name + ': checks ' + IntToStr(Length(t.Checks)));
   Check((Length(t.Checks) = 2) and ((Pos('positive', t.Checks[0]) = 1) or (Pos('positive', t.Checks[1]) = 1)), name + ': a check with its name');
   Check((Length(t.ForeignKeys) = 1) and (Pos('(b, a)', t.ForeignKeys[0]) > 0) and (Pos('kind', t.ForeignKeys[0]) > 0), name + ': foreign key');

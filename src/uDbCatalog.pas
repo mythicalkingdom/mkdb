@@ -40,6 +40,7 @@ type
     Key: array of Integer;               { columns of the primary key, in its order }
     Indexed: array of string;            { first columns of the other indexes }
     Checks, Triggers, ForeignKeys: array of string;
+    IndexText: array of string;          { every index but the primary key's, in full }
     ViewText: string;
     Rowid: string;                       { SQLite: the hidden number of a row, when the table has one }
   end;
@@ -97,7 +98,7 @@ const
 var
   at: TFPHashList;
   i, t, c: Integer;
-  generated, identity: string;
+  generated, identity, text: string;
 
   function Table(const oid: string): Integer;
   begin
@@ -179,6 +180,20 @@ begin
         Insert(g.S(i, 5), cat[t].Indexed, Length(cat[t].Indexed));
         if g.B(i, 3) and (g.S(i, 6) = '1') then cat[t].Columns[c].Unique := True;
       end;
+    end;
+
+    g.Ask(s, 'select i.indrelid, x.relname, i.indisunique, pg_catalog.pg_get_indexdef(i.indexrelid) from pg_catalog.pg_index i ' +
+      'join pg_catalog.pg_class x on x.oid = i.indexrelid where not i.indisprimary and i.indrelid in ' + Seen + ' order by i.indrelid, x.relname');
+    for i := 0 to g.N - 1 do
+    begin
+      t := Table(g.S(i, 0));
+      if t < 0 then continue;
+      { "CREATE INDEX n ON t USING btree (a, b) WHERE ...": what follows USING says it all }
+      text := g.S(i, 3);
+      c := Pos(' USING ', text);
+      if c > 0 then Delete(text, 1, c + 6);
+      if g.B(i, 2) then text := 'unique ' + g.S(i, 1) + ': ' + text else text := 'index ' + g.S(i, 1) + ': ' + text;
+      Insert(text, cat[t].IndexText, Length(cat[t].IndexText));
     end;
 
     g.Ask(s, 'select conrelid, contype, conname, pg_catalog.pg_get_constraintdef(oid, true) from pg_catalog.pg_constraint ' +
@@ -377,6 +392,18 @@ begin
         if h.S(j, 2) = 'pk' then continue;
         one[0] := DbText(h.S(j, 0));
         sub.Ask(s, 'select name from pragma_index_info(?1) order by seqno', one);
+        from := '';
+        for k := 0 to sub.N - 1 do
+        begin
+          dest := sub.S(k, 0);
+          if dest = '' then dest := '(expression)';
+          if k > 0 then from := from + ', ';
+          from := from + dest;
+        end;
+        if h.B(j, 1) then target := 'unique ' else target := 'index ';
+        target := target + h.S(j, 0) + ': (' + from + ')';
+        if h.B(j, 3) then target := target + ' where ...';
+        Insert(target, cat[n].IndexText, Length(cat[n].IndexText));
         if (sub.N = 0) or (sub.S(0, 0) = '') then continue;
         Insert(sub.S(0, 0), cat[n].Indexed, Length(cat[n].Indexed));
         if (sub.N = 1) and h.B(j, 1) and not h.B(j, 3) then
