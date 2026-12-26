@@ -29,10 +29,11 @@ type
     Name, TypeName, DefaultText, Comment: string;
     Kind: TDbKind;
     NotNull, AutoNumber, Generated, Unique: Boolean;
+    OffsetOnly: Boolean;                 { its text does not compare as it sorts: no page may continue from a value of it }
   end;
 
   TCatTable = record
-    Schema, Name, Comment: string;       { Schema '' in SQLite }
+    Schema, Name, Comment: string;       { Schema '' in SQLite and MariaDB }
     Current: Boolean;                    { found without naming its schema }
     IsView: Boolean;
     Estimate: Int64;                     { rows, roughly; -1 unknown }
@@ -51,7 +52,7 @@ function ReadCatalog(s: TDbSession): TCatalog;
 implementation
 
 uses
-  uDbPg, uDbLite;
+  uDbPg, uDbLite, uDbMy;
 
 type
   TGrid = class
@@ -442,6 +443,192 @@ begin
   end;
 end;
 
+{ a name as MariaDB's own definitions write it }
+function Ticked(const name: string): string;
+begin
+  Result := '`' + StringReplace(name, '`', '``', [rfReplaceAll]) + '`';
+end;
+
+{ the tables of the database that was connected to; MariaDB's other databases are not shown }
+procedure ReadMy(s: TDbSession; g: TGrid; var cat: TCatalog);
+var
+  at: TFPHashList;
+  i, t, c, j: Integer;
+  data, full, extra, from, target, action: string;
+  unique: Boolean;
+
+  function Table(const name: string): Integer;
+  begin
+    Result := PtrInt(at.Find(name)) - 1;
+  end;
+
+  function Column(ti: Integer; const name: string): Integer;
+  var
+    k: Integer;
+  begin
+    for k := 0 to High(cat[ti].Columns) do
+      if SameText(cat[ti].Columns[k].Name, name) then exit(k);
+    Result := -1;
+  end;
+
+  function KindOf(const data, full: string): TDbKind;
+  begin
+    case data of
+      'tinyint': if Pos('tinyint(1)', full) = 1 then Result := dkBool else Result := dkInteger;
+      'smallint', 'mediumint', 'int', 'year': Result := dkInteger;
+      { the larger half of unsigned bigint is beyond a signed 64-bit number: kept as digits }
+      'bigint': if Pos('unsigned', full) > 0 then Result := dkDecimal else Result := dkInteger;
+      'decimal': Result := dkDecimal;
+      'float', 'double': Result := dkFloat;
+      'bit': if full = 'bit(1)' then Result := dkBool else Result := dkBits;
+      'date': Result := dkDate;
+      'time': Result := dkTime;
+      'datetime': Result := dkTimestamp;
+      'timestamp': Result := dkTimestampTz;
+      'enum': Result := dkEnum;
+      'set': Result := dkSet;
+      'char', 'varchar', 'tinytext', 'text', 'mediumtext', 'longtext': Result := dkText;
+      'binary', 'varbinary', 'tinyblob', 'blob', 'mediumblob', 'longblob', 'geometry', 'point', 'linestring', 'polygon': Result := dkBinary;
+      'uuid': Result := dkUuid;
+    else
+      Result := dkOther;
+    end;
+  end;
+
+begin
+  at := TFPHashList.Create;
+  try
+    g.Ask(s, 'select t.table_name, t.table_type, t.table_rows, t.table_comment, v.view_definition from information_schema.tables t ' +
+      'left join information_schema.views v on v.table_schema = t.table_schema and v.table_name = t.table_name ' +
+      'where t.table_schema = database() order by t.table_name');
+    for i := 0 to g.N - 1 do
+    begin
+      t := Length(cat);
+      SetLength(cat, t + 1);
+      cat[t].Name := g.S(i, 0);
+      cat[t].Current := True;
+      cat[t].IsView := g.S(i, 1) = 'VIEW';
+      cat[t].Estimate := StrToInt64Def(g.S(i, 2), -1);
+      if cat[t].Estimate <= 0 then cat[t].Estimate := -1;
+      if not cat[t].IsView then cat[t].Comment := g.S(i, 3);
+      cat[t].ViewText := g.S(i, 4);
+      at.Add(cat[t].Name, Pointer(PtrInt(t + 1)));
+    end;
+
+    g.Ask(s, 'select table_name, column_name, column_type, is_nullable, column_default, column_comment, extra, data_type ' +
+      'from information_schema.columns where table_schema = database() order by table_name, ordinal_position');
+    for i := 0 to g.N - 1 do
+    begin
+      t := Table(g.S(i, 0));
+      if t < 0 then continue;
+      c := Length(cat[t].Columns);
+      SetLength(cat[t].Columns, c + 1);
+      full := g.S(i, 2);
+      data := LowerCase(g.S(i, 7));
+      extra := LowerCase(g.S(i, 6));
+      with cat[t].Columns[c] do
+      begin
+        Name := g.S(i, 1);
+        TypeName := full;
+        Kind := KindOf(data, LowerCase(full));
+        { FLOAT prints fewer digits than it holds; ENUM and SET sort by their place in the list; a long text is sorted
+          by its start only; a TIMESTAMP names two moments in the hour the clocks go back }
+        OffsetOnly := (data = 'float') or (data = 'enum') or (data = 'set') or (data = 'timestamp') or
+          (data = 'text') or (data = 'mediumtext') or (data = 'longtext');
+        NotNull := g.S(i, 3) = 'NO';
+        DefaultText := g.S(i, 4);
+        if DefaultText = 'NULL' then DefaultText := '';      { MariaDB says so for a column that has none }
+        Comment := g.S(i, 5);
+        AutoNumber := Pos('auto_increment', extra) > 0;
+        Generated := (Pos('virtual', extra) > 0) or (Pos('stored', extra) > 0) or (Pos('persistent', extra) > 0);
+      end;
+    end;
+
+    g.Ask(s, 'select table_name, index_name, non_unique, seq_in_index, column_name, sub_part, index_type ' +
+      'from information_schema.statistics where table_schema = database() order by table_name, index_name, seq_in_index');
+    i := 0;
+    while i < g.N do
+    begin
+      j := i + 1;
+      while (j < g.N) and (g.S(j, 0) = g.S(i, 0)) and (g.S(j, 1) = g.S(i, 1)) do Inc(j);
+      t := Table(g.S(i, 0));
+      if t >= 0 then
+      begin
+        c := Column(t, g.S(i, 4));
+        if g.S(i, 1) = 'PRIMARY' then
+          for c := i to j - 1 do
+          begin
+            if Column(t, g.S(c, 4)) >= 0 then Insert(Column(t, g.S(c, 4)), cat[t].Key, Length(cat[t].Key));
+          end
+        else if c >= 0 then
+        begin
+          { a unique index over the start of a long text says nothing about the whole of it }
+          unique := (g.S(i, 2) = '0') and (g.S(i, 5) = '');
+          if (j - i = 1) and unique then cat[t].Columns[c].Unique := True;
+          if g.S(i, 6) <> 'FULLTEXT' then Insert(g.S(i, 4), cat[t].Indexed, Length(cat[t].Indexed));
+          from := g.S(i, 4);
+          for c := i + 1 to j - 1 do from := from + ', ' + g.S(c, 4);
+          if g.S(i, 2) = '0' then target := 'unique ' else target := 'index ';
+          Insert(target + g.S(i, 1) + ': (' + from + ')', cat[t].IndexText, Length(cat[t].IndexText));
+        end;
+      end;
+      i := j;
+    end;
+
+    { each foreign key as one sentence, as SQLite's are made }
+    g.Ask(s, 'select k.table_name, k.constraint_name, k.column_name, k.referenced_table_schema, k.referenced_table_name, ' +
+      'k.referenced_column_name, r.delete_rule, r.update_rule, database() from information_schema.key_column_usage k ' +
+      'join information_schema.referential_constraints r on r.constraint_schema = k.constraint_schema ' +
+      'and r.table_name = k.table_name and r.constraint_name = k.constraint_name ' +
+      'where k.table_schema = database() and k.referenced_table_name is not null ' +
+      'order by k.table_name, k.constraint_name, k.ordinal_position');
+    i := 0;
+    while i < g.N do
+    begin
+      from := Ticked(g.S(i, 2));
+      target := Ticked(g.S(i, 5));
+      j := i + 1;
+      while (j < g.N) and (g.S(j, 0) = g.S(i, 0)) and (g.S(j, 1) = g.S(i, 1)) do
+      begin
+        from := from + ', ' + Ticked(g.S(j, 2));
+        target := target + ', ' + Ticked(g.S(j, 5));
+        Inc(j);
+      end;
+      t := Table(g.S(i, 0));
+      if t >= 0 then
+      begin
+        action := '';
+        if (g.S(i, 6) <> 'RESTRICT') and (g.S(i, 6) <> 'NO ACTION') then action := ' ON DELETE ' + g.S(i, 6);
+        if (g.S(i, 7) <> 'RESTRICT') and (g.S(i, 7) <> 'NO ACTION') then action := action + ' ON UPDATE ' + g.S(i, 7);
+        data := Ticked(g.S(i, 4));
+        if g.S(i, 3) <> g.S(i, 8) then data := Ticked(g.S(i, 3)) + '.' + data;
+        Insert('FOREIGN KEY (' + from + ') REFERENCES ' + data + ' (' + target + ')' + action,
+          cat[t].ForeignKeys, Length(cat[t].ForeignKeys));
+      end;
+      i := j;
+    end;
+
+    g.Ask(s, 'select table_name, constraint_name, check_clause from information_schema.check_constraints ' +
+      'where constraint_schema = database() order by table_name, constraint_name');
+    for i := 0 to g.N - 1 do
+    begin
+      t := Table(g.S(i, 0));
+      if t >= 0 then Insert(g.S(i, 1) + ': check (' + g.S(i, 2) + ')', cat[t].Checks, Length(cat[t].Checks));
+    end;
+
+    g.Ask(s, 'select event_object_table, trigger_name, action_timing, event_manipulation, action_statement ' +
+      'from information_schema.triggers where trigger_schema = database() order by event_object_table, trigger_name');
+    for i := 0 to g.N - 1 do
+    begin
+      t := Table(g.S(i, 0));
+      if t >= 0 then Insert('trigger ' + g.S(i, 1) + ' ' + LowerCase(g.S(i, 2) + ' ' + g.S(i, 3)) + ': ' + g.S(i, 4),
+        cat[t].Triggers, Length(cat[t].Triggers));
+    end;
+  finally
+    at.Free;
+  end;
+end;
+
 function ReadCatalog(s: TDbSession): TCatalog;
 var
   g: TGrid;
@@ -449,7 +636,9 @@ begin
   Result := nil;
   g := TGrid.Create;
   try
-    if s is TPgSession then ReadPg(s, g, Result) else ReadLite(s, g, Result);
+    if s is TPgSession then ReadPg(s, g, Result)
+    else if s is TMySession then ReadMy(s, g, Result)
+    else ReadLite(s, g, Result);
   finally
     g.Free;
   end;

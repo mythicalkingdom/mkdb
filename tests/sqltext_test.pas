@@ -34,6 +34,7 @@ begin
   Check(SqlName(sdPostgres, 'select') = '"select"', 'a reserved word');
   Check(SqlName(sdPostgres, 'a"b') = '"a""b"', 'a quote');
   Check(SqlName(sdMysql, 'a`b') = '`a``b`', 'a backquote');
+  Check((SqlName(sdMysql, 'lines') = '`lines`') and (SqlName(sdPostgres, 'lines') = 'lines'), 'a word MariaDB keeps for itself');
   Check(SqlName(sdSqlite, 'x; drop table y') = '"x; drop table y"', 'hostile');
   Check(TableRef(sdPostgres, 'public', 't', True) = 't', 'current schema');
   Check(TableRef(sdPostgres, 'Sales', 't', False) = '"Sales".t', 'another schema');

@@ -26,7 +26,7 @@ uses
   SysUtils, uDbTypes, uSqlText;
 
 type
-  TDbServerKind = (skPostgres, skSqlite);        { MariaDB comes in M5 }
+  TDbServerKind = (skPostgres, skSqlite, skMysql);        { skMysql: MariaDB, and MySQL }
 
   { where to connect; the password goes apart and is never kept here }
   TDbConn = record

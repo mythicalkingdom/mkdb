@@ -50,6 +50,21 @@ const
     'offset on only or order outer over overlaps placing primary range rank read references returning right row rows ' +
     'schema select session_user set show similar some symmetric table tablesample then to trailing transaction trigger ' +
     'true union unique update usage user using values variadic verbose when where window with write ';
+  { and those that MariaDB or MySQL keep besides }
+  MyReserved = ' accessible asensitive before bigint blob call cascade change char character continue convert cursor ' +
+    'databases day_hour day_microsecond day_minute day_second dec decimal declare delayed delete_domain_id deterministic ' +
+    'distinctrow do_domain_ids double dual each elseif empty enclosed escaped exit float float4 float8 force fulltext ' +
+    'function general groups high_priority hour_microsecond hour_minute hour_second ignore ignore_domain_ids ' +
+    'ignore_server_ids infile inout insensitive int int1 int2 int3 int4 int8 integer iterate kill lag lead leave linear ' +
+    'lines load long longblob longtext loop low_priority master_heartbeat_period master_ssl_verify_server_cert match ' +
+    'maxvalue mediumblob mediumint mediumtext middleint minute_microsecond minute_second mod modifies ' +
+    'no_write_to_binlog numeric of optimize option optionally out outfile page_checksum parse_vcol_expr partition ' +
+    'position precision procedure purge reads read_write real recursive ref_system_id regexp release rename repeat ' +
+    'replace require resignal restrict return revoke rlike row_number schemas second_microsecond sensitive separator ' +
+    'signal slow smallint spatial specific sql sqlexception sqlstate sqlwarning sql_big_result sql_calc_found_rows ' +
+    'sql_small_result ssl starting stats_auto_recalc stats_persistent stats_sample_pages straight_join system ' +
+    'terminated tinyblob tinyint tinytext undo unlock unsigned use utc_date utc_time utc_timestamp varbinary varchar ' +
+    'varcharacter varying while xor year_month zerofill ';
 
 function IsNameStart(c: Char): Boolean; inline;
 begin
@@ -213,7 +228,8 @@ var
   plain: Boolean;
   q: Char;
 begin
-  plain := (name <> '') and not (name[1] in ['0'..'9']) and (Pos(' ' + LowerCase(name) + ' ', Reserved) = 0);
+  plain := (name <> '') and not (name[1] in ['0'..'9']) and (Pos(' ' + LowerCase(name) + ' ', Reserved) = 0)
+    and ((dialect <> sdMysql) or (Pos(' ' + LowerCase(name) + ' ', MyReserved) = 0));
   for i := 1 to Length(name) do
     { PostgreSQL reads a name without quotes as small letters }
     if not ((name[i] in ['a'..'z', '0'..'9', '_']) or ((dialect <> sdPostgres) and (name[i] in ['A'..'Z']))) then plain := False;

@@ -5,7 +5,7 @@ program session_test;
 
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
-  Classes, SysUtils, Process, uDbTypes, uDbSession, uDbPg, uDbLite, uSqlText;
+  Classes, SysUtils, Process, uDbTypes, uDbSession, uDbPg, uDbLite, uDbMy, uSqlText;
 
 type
   TRows = class
@@ -104,7 +104,12 @@ begin
   RTLEventWaitFor(Go);
   RTLEventSetEvent(Go);
   rows := TRows.Create;
-  if Conn.Kind = skPostgres then s := TPgSession.Create else s := TLiteSession.Create;
+  case Conn.Kind of
+    skPostgres: s := TPgSession.Create;
+    skMysql: s := TMySession.Create;
+  else
+    s := TLiteSession.Create;
+  end;
   try
     try
       s.Connect(Conn, Password, True);
@@ -172,7 +177,7 @@ begin
   Check(One(s, 'select 1') = '1', name + ': the session still works after a cancel');
 end;
 
-{ what both databases must do in the same way.  t has: id integer primary key, name unique and not null, price
+{ what all the databases must do in the same way.  t has: id integer primary key, name unique and not null, price
   greater than 0, ref pointing at p(id) }
 procedure Common(s: TDbSession; const name: string);
 var
@@ -184,7 +189,9 @@ var
 begin
   if s.Dialect = sdPostgres then begin p1 := '$1'; p2 := '$2'; end else begin p1 := '?1'; p2 := '?2'; end;
   s.Exec('create table p(id integer primary key)');
-  s.Exec('create table t(id integer primary key, name text not null unique, price integer constraint price_positive check (price > 0), ref integer references p(id))');
+  { constraints after the columns: MariaDB reads a REFERENCES beside a column and does nothing with it }
+  s.Exec('create table t(id integer primary key, name varchar(100) not null unique, price integer, ref integer, ' +
+    'constraint price_positive check (price > 0), foreign key (ref) references p(id))');
   s.Exec('insert into p values (1)');
   n := s.Run('insert into t values (1, ''a'', 1, 1), (2, ''b'', 2, 1), (3, ''c'', 3, null)', nil, nil, cols);
   Check(n = 3, name + ': rows written are counted');
@@ -216,6 +223,7 @@ begin
   cls := Refused(s, 'insert into t values (4, ''a'', 1, 1)', code, cons, col);
   Check((cls = ecUnique) and (code <> ''), name + ': unique ' + code);
   if s.Dialect = sdPostgres then Check((code = '23505') and (cons = 't_name_key'), name + ': unique, code and constraint ' + cons)
+  else if s.Dialect = sdMysql then Check((code = '1062') and (cons = 'name'), name + ': unique, code and constraint ' + cons)
   else Check((code = '2067') and (col = 'name'), name + ': unique, code and column ' + col);
   cls := Refused(s, 'insert into t values (4, null, 1, 1)', code, cons, col);
   Check((cls = ecNotNull) and (col = 'name'), name + ': not null, with its column ' + code);
@@ -475,12 +483,134 @@ begin
   s.Free;
 end;
 
-{ in a network namespace of its own (tests/deadline.sh): packets to the server are dropped without a word }
-procedure DeadLine;
+function MyConn(out conn: TDbConn; out password: string): Boolean;
+var
+  p: TStringArray;
+begin
+  conn := Default(TDbConn);
+  password := '';
+  p := GetEnvironmentVariable('MKDB_MYTEST').Split('|');
+  Result := Length(p) = 5;
+  if not Result then exit;
+  conn.Kind := skMysql;
+  conn.Host := p[0];
+  conn.Database := p[1];
+  conn.User := p[2];
+  password := p[3];
+  conn.Port := StrToInt(p[4]);
+end;
+
+procedure MyTests;
 var
   conn: TDbConn;
-  password, code, a, b, out1: string;
-  s: TPgSession;
+  password, code, a, b: string;
+  s: TMySession;
+  other: TMySession;
+  cls: TDbErrorClass;
+begin
+  if not MyConn(conn, password) then
+  begin
+    WriteLn('  MariaDB: skipped (MKDB_MYTEST is not set; tools/testdb.sh sets it)');
+    exit;
+  end;
+  BothAtOnce(conn, password, 'mariadb');
+
+  s := TMySession.Create;
+  try
+    s.Connect(conn, password + 'x', False);
+    Check(False, 'mariadb: a wrong password');
+  except
+    on e: EDbError do Check((e.ErrClass = ecDenied) and not e.NeedPassword and not s.Connected, 'mariadb: a wrong password ' + e.Message);
+  end;
+  try
+    s.Connect(conn, '', False);
+    Check(False, 'mariadb: no password');
+  except
+    on e: EDbError do Check(e.NeedPassword, 'mariadb: a password is asked for');
+  end;
+  s.Connect(conn, password, False);
+  Check(s.Connected and (s.ServerVersion > 100000), 'mariadb: the right password');
+  Common(s, 'mariadb');
+
+  Exact(s, '9007199254740993', '9007199254740993', 'mariadb', dkInteger);
+  Exact(s, 'cast(''0.10'' as decimal(10,2))', '0.10', 'mariadb', dkDecimal);
+  Exact(s, 'cast(''123456789012345678901234567890.000000001'' as decimal(40,9))', '123456789012345678901234567890.000000001', 'mariadb', dkDecimal);
+  Exact(s, 'null', 'NULL', 'mariadb', dkOther);
+  Exact(s, '''''', '', 'mariadb', dkText);
+  Exact(s, 'cast(''2026-01-31'' as date)', '2026-01-31', 'mariadb', dkDate);
+  Exact(s, 'cast(''23:59:59.5'' as time(1))', '23:59:59.5', 'mariadb', dkTime);
+  Exact(s, 'cast(''2026-01-31 12:00:00.000001'' as datetime(6))', '2026-01-31 12:00:00.000001', 'mariadb', dkTimestamp);
+  Exact(s, 'x''00ff27''', #0#255'''', 'mariadb', dkBinary);
+  Exact(s, '''ü € 😀''', 'ü € 😀', 'mariadb', dkText);
+  s.Exec('create table v(b boolean, m bit(3), one bit(1), e enum(''sad'', ''glad''), f set(''a'', ''b''), u bigint unsigned, ' +
+    'x blob, t text, d double, stamp timestamp null)');
+  s.Exec('insert into v values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, null)', Values([DbText('1', dkBool), DbText('101', dkBits),
+    DbText('1', dkBool), DbText('glad', dkEnum), DbText('a,b', dkSet), DbText('18446744073709551615', dkDecimal),
+    DbText(#1#0#2, dkBinary), DbText('it''s \ ?1 -- "x"'), DbText('0.30000000000000004', dkFloat)]));
+  Ask(s, 'select b, m, one, e, f, u, x, t, d, stamp from v');
+  Check((Got.Rows[0][0].Kind = dkBool) and (Got.Rows[0][0].Text = '1'), 'mariadb: a boolean');
+  Check((Got.Rows[0][1].Kind = dkBits) and (Got.Rows[0][1].Text = '101'), 'mariadb: bits ' + Got.Rows[0][1].Text);
+  Check((Got.Rows[0][2].Kind = dkBool) and (Got.Rows[0][2].Text = '1'), 'mariadb: one bit');
+  Check((Got.Rows[0][3].Kind = dkEnum) and (Got.Rows[0][3].Text = 'glad'), 'mariadb: an enum');
+  Check((Got.Rows[0][4].Kind = dkSet) and (Got.Rows[0][4].Text = 'a,b'), 'mariadb: a set');
+  Check(Got.Rows[0][5].Text = '18446744073709551615', 'mariadb: the largest unsigned number');
+  Check((Got.Rows[0][6].Kind = dkBinary) and (Got.Rows[0][6].Text = #1#0#2), 'mariadb: bytes both ways');
+  Check(Got.Rows[0][7].Text = 'it''s \ ?1 -- "x"', 'mariadb: quotes, a backslash and marks stay text ' + Got.Rows[0][7].Text);
+  Check((Got.Rows[0][8].Kind = dkFloat) and (Got.Rows[0][8].Text = '0.30000000000000004'), 'mariadb: a double ' + Got.Rows[0][8].Text);
+  Check((Got.Rows[0][9].Kind = dkTimestampTz) and (Got.Rows[0][9].State = dsNull), 'mariadb: a time with a zone');
+  Ask(s, 'select ''?1'', `id`, ?1 from p /* ?2 */', Values([DbText('5', dkInteger)]));
+  Check((Got.Rows[0][0].Text = '?1') and (Got.Rows[0][2].Text = '5'), 'mariadb: marks in quotes and comments are left alone');
+  Ask(s, 'select 10-?1', Values([DbText('-3', dkInteger)]));
+  Check(Got.Rows[0][0].Text = '13', 'mariadb: a minus before a negative number');
+  Ask(s, 'select ?1', Values([DbText('1; drop table p', dkInteger)]));
+  Check(Got.Rows[0][0].Text = '1; drop table p', 'mariadb: what is no number is sent as text');
+  Ask(s, 'select count(*) from t where id = ?1', Values([DbText('9007199254740993', dkInteger)]));
+  Check(Got.Rows[0][0].Text = '0', 'mariadb: a large key is compared as digits');
+
+  CancelTest(s, 'select sleep(30)', 'mariadb');
+  CancelTest(s, 'select benchmark(1000000000, sha2(''x'', 512))', 'mariadb, working');
+  Check(Refused(s, 'select 1; select 2', code, a, b) = ecOther, 'mariadb: one statement');
+  Check(code = '1064', 'mariadb: a second statement is refused ' + code);
+
+  other := TMySession.Create;
+  try
+    other.Connect(conn, password, False);
+    other.Exec('set session innodb_lock_wait_timeout = 1');
+    s.BeginWrite;
+    s.Exec('update t set price = 5 where id = 1');
+    other.BeginWrite;
+    cls := Refused(other, 'update t set price = 6 where id = 1', code, a, b);
+    Check((cls = ecLocked) and (code = '1205'), 'mariadb: locked ' + code);
+    other.Rollback;
+    s.Rollback;
+  finally
+    other.Free;
+  end;
+
+  { the server ends the connection: it is said to be lost, and Connect brings it back }
+  other := TMySession.Create;
+  try
+    other.Connect(conn, password, False);
+    other.Exec('kill ' + One(s, 'select connection_id()'));
+  finally
+    other.Free;
+  end;
+  Sleep(200);
+  cls := Refused(s, 'select 1', code, a, b);
+  Check((cls = ecLost) and not s.Connected, 'mariadb: a lost connection ' + code);
+  Check(Refused(s, 'select 1', code, a, b) = ecLost, 'mariadb: and stays lost');
+  s.Connect(conn, password, True);
+  Check(One(s, 'select 1') = '1', 'mariadb: connected again');
+  ReadOnlyTest(s, 'mariadb');
+  s.Free;
+end;
+
+{ in a network namespace of its own (tests/deadline.sh): packets to the server are dropped without a word }
+procedure DeadLine(kind: TDbServerKind);
+var
+  conn: TDbConn;
+  password, code, a, b, out1, name: string;
+  s: TDbSession;
   cls: TDbErrorClass;
   start, took: QWord;
 
@@ -490,8 +620,18 @@ var
   end;
 
 begin
-  if not PgConn(conn, password) then begin Check(False, 'no server'); exit; end;
-  s := TPgSession.Create;
+  if kind = skPostgres then
+  begin
+    if not PgConn(conn, password) then begin Check(False, 'no server'); exit; end;
+    s := TPgSession.Create;
+    name := 'postgres';
+  end
+  else
+  begin
+    if not MyConn(conn, password) then exit;
+    s := TMySession.Create;
+    name := 'mariadb';
+  end;
   s.Connect(conn, password, True);
   Check(One(s, 'select 1') = '1', 'before the line dies');
   Nft(['add', 'table', 'inet', 't']);
@@ -502,19 +642,24 @@ begin
   start := GetTickCount64;
   cls := Refused(s, 'select 1', code, a, b);
   took := (GetTickCount64 - start) div 1000;
-  WriteLn('  a dead line was noticed after ', took, ' s');
-  Check((cls = ecLost) and (took <= 60), 'a dead line is noticed within a minute');
+  WriteLn('  ', name, ': a dead line was noticed after ', took, ' s');
+  Check((cls = ecLost) and (took <= 60), name + ': a dead line is noticed within a minute');
   Nft(['delete', 'table', 'inet', 't']);
   s.Free;
 end;
 
 begin
   Got := TRows.Create;
-  if ParamStr(1) = 'deadline' then DeadLine
+  if ParamStr(1) = 'deadline' then
+  begin
+    DeadLine(skPostgres);
+    DeadLine(skMysql);
+  end
   else
   begin
     LiteTests;
     PgTests;
+    MyTests;
   end;
   Got.Free;
   WriteLn('session: ', Passed, '/', Checks, ' checks passed');

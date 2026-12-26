@@ -55,7 +55,12 @@ begin
     begin
       c := Default(TDbSaved);
       c.Name := ini.ReadString(s, 'name', s);
-      if ini.ReadString(s, 'kind', 'postgresql') = 'sqlite' then c.Conn.Kind := skSqlite else c.Conn.Kind := skPostgres;
+      case LowerCase(ini.ReadString(s, 'kind', 'postgresql')) of
+        'sqlite': c.Conn.Kind := skSqlite;
+        'mariadb', 'mysql': c.Conn.Kind := skMysql;
+      else
+        c.Conn.Kind := skPostgres;
+      end;
       c.Conn.Host := ini.ReadString(s, 'host', '');
       c.Conn.Port := ini.ReadInteger(s, 'port', 0);
       c.Conn.Database := ini.ReadString(s, 'database', '');
@@ -72,7 +77,7 @@ end;
 
 procedure SaveConnections(const fileName: string; const list: TDbSavedList);
 const
-  Kinds: array[TDbServerKind] of string = ('postgresql', 'sqlite');
+  Kinds: array[TDbServerKind] of string = ('postgresql', 'sqlite', 'mariadb');
   Keeps: array[Boolean] of string = ('yes', 'no');
 var
   ini: TMemIniFile;
