@@ -29,6 +29,7 @@ type
     Name, TypeName, DefaultText, Comment: string;
     Kind: TDbKind;
     NotNull, AutoNumber, Generated, Unique: Boolean;
+    NumberOnly: Boolean;                 { PostgreSQL's GENERATED ALWAYS AS IDENTITY: not to be typed }
     OffsetOnly: Boolean;                 { its text does not compare as it sorts: no page may continue from a value of it }
   end;
 
@@ -99,7 +100,7 @@ const
 var
   at: TFPHashList;
   i, t, c: Integer;
-  generated, identity, text: string;
+  generated, identity, always, text: string;
 
   function Table(const oid: string): Integer;
   begin
@@ -139,9 +140,10 @@ begin
 
     if s.ServerVersion >= 120000 then generated := 'a.attgenerated <> ''''' else generated := 'false';
     if s.ServerVersion >= 100000 then identity := 'a.attidentity <> ''''' else identity := 'false';
+    if s.ServerVersion >= 100000 then always := 'a.attidentity = ''a''' else always := 'false';
     g.Ask(s, 'select a.attrelid, a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod), a.attnotnull, ' +
       'pg_catalog.pg_get_expr(d.adbin, d.adrelid), pg_catalog.col_description(a.attrelid, a.attnum), ' + identity + ', ' + generated + ', ' +
-      'a.atttypid, y.typtype from pg_catalog.pg_attribute a join pg_catalog.pg_type y on y.oid = a.atttypid ' +
+      'a.atttypid, y.typtype, ' + always + ' from pg_catalog.pg_attribute a join pg_catalog.pg_type y on y.oid = a.atttypid ' +
       'left join pg_catalog.pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum ' +
       'where a.attnum > 0 and not a.attisdropped and a.attrelid in ' + Seen +
       ' and pg_catalog.has_column_privilege(a.attrelid, a.attnum, ''select'') order by a.attrelid, a.attnum');
@@ -160,6 +162,7 @@ begin
         Comment := g.S(i, 5);
         Generated := g.B(i, 7);
         AutoNumber := g.B(i, 6) or (Copy(DefaultText, 1, 8) = 'nextval(');
+        NumberOnly := g.B(i, 10);
         if g.S(i, 9) = 'e' then Kind := dkEnum else Kind := PgKind(StrToInt64Def(g.S(i, 8), 0));
       end;
     end;
