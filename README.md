@@ -1,6 +1,6 @@
 # mkdb
 
-The database layer of the MK programs: connections to PostgreSQL, MariaDB and SQLite, SQL as text, values that keep the database's own text. Free Pascal, no LCL. First used by mkdata; mkcalc's database code moves here later.
+The database layer of the MK programs: connections to PostgreSQL, MariaDB and SQLite, SQL as text, values that keep the database's own text. Free Pascal, no LCL. Used by mkdata, and by mkcalc through mksheet's query units.
 
 | Unit | What |
 |---|---|
