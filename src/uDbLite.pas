@@ -48,6 +48,9 @@ type
     procedure Cancel; override;
   end;
 
+{ the kind of a column by its declared type }
+function KindOfDecl(const decl: string): TDbKind;
+
 implementation
 
 uses

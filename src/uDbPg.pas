@@ -49,6 +49,9 @@ type
     procedure Cancel; override;
   end;
 
+{ the kind of one of PostgreSQL's own types; dkOther for every other }
+function PgKind(oid: LongWord): TDbKind;
+
 implementation
 
 uses
@@ -197,6 +200,28 @@ begin
   end;
 end;
 
+function PgKind(oid: LongWord): TDbKind;
+begin
+  case oid of
+    20, 21, 23, 26: Result := dkInteger;
+    1700: Result := dkDecimal;
+    700, 701: Result := dkFloat;
+    16: Result := dkBool;
+    1082: Result := dkDate;
+    1083, 1266: Result := dkTime;
+    1114: Result := dkTimestamp;
+    1184: Result := dkTimestampTz;
+    1186: Result := dkInterval;
+    2950: Result := dkUuid;
+    114, 3802: Result := dkJson;
+    1560, 1562: Result := dkBits;
+    17: Result := dkBinary;
+    18, 19, 25, 1042, 1043: Result := dkText;
+  else
+    Result := dkOther;
+  end;
+end;
+
 constructor TPgSession.Create;
 begin
   inherited Create;
@@ -313,24 +338,8 @@ end;
 
 function TPgSession.KindOf(oid: LongWord): TDbKind;
 begin
-  case oid of
-    20, 21, 23, 26: Result := dkInteger;
-    1700: Result := dkDecimal;
-    700, 701: Result := dkFloat;
-    16: Result := dkBool;
-    1082: Result := dkDate;
-    1083, 1266: Result := dkTime;
-    1114: Result := dkTimestamp;
-    1184: Result := dkTimestampTz;
-    1186: Result := dkInterval;
-    2950: Result := dkUuid;
-    114, 3802: Result := dkJson;
-    1560, 1562: Result := dkBits;
-    17: Result := dkBinary;
-    18, 19, 25, 1042, 1043: Result := dkText;
-  else
-    if Pos(',' + IntToStr(oid) + ',', FEnums) > 0 then Result := dkEnum else Result := dkOther;
-  end;
+  Result := PgKind(oid);
+  if (Result = dkOther) and (Pos(',' + IntToStr(oid) + ',', FEnums) > 0) then Result := dkEnum;
 end;
 
 { the one value of the column in a row on its own }
