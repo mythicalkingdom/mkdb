@@ -61,7 +61,7 @@ function MySql(const sql: string; const params: TDbValues): RawByteString;
 implementation
 
 uses
-  dynlibs {$IFDEF LINUX}, sockets{$ENDIF};
+  dynlibs, {$IFDEF UNIX}BaseUnix{$ELSE}WinSock{$ENDIF}{$IFDEF LINUX}, sockets{$ENDIF};
 
 type
   PMysql = Pointer;
@@ -94,6 +94,8 @@ var
   mysql_close: procedure(h: PMysql); cdecl;
   mysql_real_query: function(h: PMysql; q: PAnsiChar; len: PtrUInt): LongInt; cdecl;
   mysql_get_socket: function(h: PMysql): PtrInt; cdecl;
+  mysql_send_query: function(h: PMysql; q: PAnsiChar; len: PtrUInt): LongInt; cdecl;
+  mysql_read_query_result: function(h: PMysql): ByteBool; cdecl;
   mysql_thread_id: function(h: PMysql): PtrUInt; cdecl;
   mysql_get_server_version: function(h: PMysql): PtrUInt; cdecl;
   mysql_insert_id: function(h: PMysql): QWord; cdecl;
@@ -152,6 +154,8 @@ begin
       Pointer(mysql_close) := P('mysql_close');
       Pointer(mysql_real_query) := P('mysql_real_query');
       Pointer(mysql_get_socket) := P('mysql_get_socket');
+      Pointer(mysql_send_query) := P('mysql_send_query');
+      Pointer(mysql_read_query_result) := P('mysql_read_query_result');
       Pointer(mysql_thread_id) := P('mysql_thread_id');
       Pointer(mysql_get_server_version) := P('mysql_get_server_version');
       Pointer(mysql_insert_id) := P('mysql_insert_id');
@@ -174,6 +178,29 @@ begin
     LeaveCriticalSection(LoadLock);
   end;
 end;
+
+{ something to read on the socket within a hundredth of a second }
+function Readable(socket: PtrInt): Boolean;
+var
+{$IFDEF UNIX}
+  p: tpollfd;
+begin
+  p.fd := socket;
+  p.events := POLLIN;
+  p.revents := 0;
+  Result := FpPoll(@p, 1, 10) <> 0;
+end;
+{$ELSE}
+  fds: TFDSet;
+  t: TTimeVal;
+begin
+  FD_ZERO(fds);
+  FD_SET(socket, fds);
+  t.tv_sec := 0;
+  t.tv_usec := 10000;
+  Result := select(0, @fds, nil, nil, @t) <> 0;
+end;
+{$ENDIF}
 
 function Str(p: PAnsiChar): string;
 begin
@@ -406,8 +433,11 @@ begin
   mysql_options(Result, OptLocalInfile, @off);      { a server must not be able to ask for our files }
   enforce := (conn.SslMode = 'require') or (conn.SslMode = 'verify-full');
   if enforce then mysql_ssl_set(Result, nil, nil, nil, nil, nil);
-  verify := Ord(conn.SslMode = 'verify-full');
-  mysql_options(Result, OptVerifyServerCert, @verify);
+  if conn.SslMode <> '' then             { '': as the library does, which may check the certificate by itself }
+  begin
+    verify := Ord(conn.SslMode = 'verify-full');
+    mysql_options(Result, OptVerifyServerCert, @verify);
+  end;
   if mysql_real_connect(Result, Z(conn.Host), Z(conn.User), Z(password), Z(conn.Database), conn.Port, nil, FoundRows) = nil then
   begin
     err := Failure(Result);
@@ -535,12 +565,23 @@ begin
   Result := 0;
   cols := nil;
   NeedConnection;
-  text := MySql(sql, params);
+  if Length(params) = 0 then text := sql          { nothing to write in: it goes as it is }
+  else text := MySql(sql, params);
   res := nil;
   err := nil;
   Running(True);
+  NewStatement;
   try
-    if mysql_real_query(FConn, PAnsiChar(text), Length(text)) <> 0 then raise Failure(FConn);
+    if not Assigned(OnWait) then
+    begin
+      if mysql_real_query(FConn, PAnsiChar(text), Length(text)) <> 0 then raise Failure(FConn);
+    end
+    else
+    begin
+      if mysql_send_query(FConn, PAnsiChar(text), Length(text)) <> 0 then raise Failure(FConn);
+      while not Readable(mysql_get_socket(FConn)) do Poll;
+      if mysql_read_query_result(FConn) then raise Failure(FConn);
+    end;
     n := mysql_field_count(FConn);
     if n = 0 then exit(Int64(mysql_affected_rows(FConn)));
     res := mysql_use_result(FConn);
@@ -563,6 +604,7 @@ begin
         if row = nil then break;
         if stop then continue;            { the rest has to be read before the connection is free }
         Inc(Result);
+        if Result mod 200 = 0 then Poll;
         if not Assigned(each) then continue;
         lens := mysql_fetch_lengths(res);
         SetLength(values, n);

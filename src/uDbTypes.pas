@@ -52,6 +52,7 @@ type
   public
     ErrClass: TDbErrorClass;
     Code: string;               { the server's own: an SQLSTATE, or SQLite's extended result code }
+    Full: string;               { PostgreSQL: the server's whole report, with the line and the hint; '' elsewhere }
     Constraint, Column: string; { where the server names them }
     NeedPassword: Boolean;      { connecting: the server asked for one and none was given }
     constructor CreateDb(cls: TDbErrorClass; const msg: string; const acode: string = '');

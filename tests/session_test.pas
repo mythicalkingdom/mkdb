@@ -31,6 +31,13 @@ type
     procedure Execute; override;
   end;
 
+  { "stop after this long", asked by the session itself while it waits }
+  TGiveUp = class
+    From: QWord;
+    After, Asked: Integer;
+    function Now_: Boolean;
+  end;
+
 var
   Checks, Passed: Integer;
   Got: TRows;
@@ -158,6 +165,33 @@ begin
   RTLEventDestroy(go);
 end;
 
+function TGiveUp.Now_: Boolean;
+begin
+  Inc(Asked);
+  Result := GetTickCount64 - From >= After;
+end;
+
+{ the same from the thread that runs the statement, for a program with no second thread to cancel from }
+procedure WaitTest(s: TDbSession; const slow, name: string);
+var
+  g: TGiveUp;
+  cls: TDbErrorClass;
+  code, a, b: string;
+  took: Int64;
+begin
+  g := TGiveUp.Create;
+  g.From := GetTickCount64;
+  g.After := 500;
+  s.OnWait := @g.Now_;
+  cls := Refused(s, slow, code, a, b);
+  took := Int64(GetTickCount64 - g.From);
+  Check((cls = ecCancelled) and (took < 1500) and (g.Asked > 1), Format('%s: stopped when the waiting one says so (%d ms, %s)', [name, took, code]));
+  g.From := GetTickCount64;
+  Check(One(s, 'select 1') = '1', name + ': and works afterwards');
+  s.OnWait := nil;
+  g.Free;
+end;
+
 procedure CancelTest(s: TDbSession; const slow, name: string);
 var
   c: TCanceller;
@@ -175,6 +209,7 @@ begin
   c.Free;
   Check((cls = ecCancelled) and (took < 1000), Format('%s: cancelled from another thread within a second (%d ms, %s)', [name, took, code]));
   Check(One(s, 'select 1') = '1', name + ': the session still works after a cancel');
+  WaitTest(s, slow, name);
 end;
 
 { what all the databases must do in the same way.  t has: id integer primary key, name unique and not null, price
@@ -366,6 +401,16 @@ begin
   except
     on e: EDbError do Check(not s.Connected, 'sqlite: not a database ' + e.Message);
   end;
+  { somebody else's statement: nothing but reading }
+  conn.Database := dir + PathDelim + 'a.sqlite';
+  s.Connect(conn, '', True);
+  Check(One(s, 'select count(*) from pragma_table_info(''t'')') <> '', 'sqlite: the program may use a pragma');
+  s.SelectOnly := True;
+  Check(One(s, 'select 1') = '1', 'sqlite: select only still selects');
+  Check((Refused(s, 'pragma table_info(t)', code, a, b) = ecDenied) and (Refused(s, 'attach database '':memory:'' as x', code, a, b) = ecDenied),
+    'sqlite: select only refuses PRAGMA and ATTACH');
+  s.SelectOnly := False;
+  Check(Refused(s, 'attach database '':memory:'' as x', code, a, b) = ecOther, 'sqlite: and lets them be again');
   s.Free;
   DeleteFile(dir + PathDelim + 'a.sqlite');
   RemoveDir(dir);
@@ -480,6 +525,12 @@ begin
   s.Connect(conn, password, True);
   Check(One(s, 'select 1') = '1', 'postgres: connected again');
   ReadOnlyTest(s, 'postgres');
+  try
+    s.Exec('select nothing from nowhere');
+    Check(False, 'postgres: an error');
+  except
+    on e: EDbError do Check((Pos('LINE 1', e.Full) > 0) and (Pos('LINE 1', e.Message) = 0), 'postgres: the whole report is kept beside the message');
+  end;
   s.Free;
 end;
 

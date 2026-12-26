@@ -76,6 +76,8 @@ var
     lengths, formats: Pointer; resultFormat: Integer): Integer; cdecl;
   PQsetSingleRowMode: function(c: PConn): Integer; cdecl;
   PQgetResult: function(c: PConn): PRes; cdecl;
+  PQisBusy: function(c: PConn): Integer; cdecl;
+  PQconsumeInput: function(c: PConn): Integer; cdecl;
   PQresultStatus: function(r: PRes): Integer; cdecl;
   PQresultErrorMessage: function(r: PRes): PAnsiChar; cdecl;
   PQresultErrorField: function(r: PRes; field: Integer): PAnsiChar; cdecl;
@@ -143,6 +145,8 @@ begin
       Pointer(PQsendQueryParams) := P('PQsendQueryParams');
       Pointer(PQsetSingleRowMode) := P('PQsetSingleRowMode');
       Pointer(PQgetResult) := P('PQgetResult');
+      Pointer(PQisBusy) := P('PQisBusy');
+      Pointer(PQconsumeInput) := P('PQconsumeInput');
       Pointer(PQresultStatus) := P('PQresultStatus');
       Pointer(PQresultErrorMessage) := P('PQresultErrorMessage');
       Pointer(PQresultErrorField) := P('PQresultErrorField');
@@ -301,7 +305,7 @@ begin
   FEnums := ',';
   { all the settings and the list of enum types in one statement, sent after connecting so that a pooler passes them on }
   setup := '';
-  Put('datestyle', 'ISO, YMD');
+  Put('datestyle', 'ISO');                 { the server's day-month order stays, for dates that are typed }
   Put('intervalstyle', 'postgres');
   Put('extra_float_digits', '3');
   Put('bytea_output', 'hex');
@@ -387,6 +391,7 @@ begin
   begin
     Result.Constraint := Str(PQresultErrorField(res, FieldConstraint));
     Result.Column := Str(PQresultErrorField(res, FieldColumn));
+    Result.Full := Str(PQresultErrorMessage(res));
   end;
   { a server ending the session says so before the line closes }
   if PQstatus(FConn) <> ConnectionOk then Result.ErrClass := ecLost;
@@ -473,8 +478,16 @@ begin
   stop := False;
   done := False;
   affected := 0;
+  NewStatement;
   try
     repeat
+      if Assigned(OnWait) then
+        while PQisBusy(FConn) <> 0 do
+        begin
+          Poll;
+          Sleep(10);
+          if PQconsumeInput(FConn) = 0 then break;
+        end;
       r := PQgetResult(FConn);
       if r = nil then break;
       try

@@ -26,6 +26,6 @@ s.Run('select name from t where id = $1', params, @Take, cols);
 
 **State (2026-12-26):** PostgreSQL, MariaDB and SQLite sessions, the catalogue and the list of connections work and are tested with PostgreSQL 17 and MariaDB 11.8. MySQL itself has not been tried.
 
-Not yet there, and needed before mkcalc can use it: an SQLite session that only reads refuses writing, but does not refuse `ATTACH` or `PRAGMA` as mksheet does.
+For a program without threads of its own, `OnWait` is asked while a statement runs, and stops it. For statements somebody else wrote, an SQLite session's `SelectOnly` refuses everything but reading, `ATTACH` and `PRAGMA` too.
 
 GPL-3.0-or-later.

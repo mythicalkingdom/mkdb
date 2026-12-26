@@ -30,7 +30,9 @@ type
     FDb: Pointer;
     FCancelLock: TRTLCriticalSection;
     FCancelled: Boolean;
+    FSelectOnly: Boolean;
     FBusyMs: Integer;
+    procedure SetSelectOnly(yes: Boolean);
     function Failure: EDbError;
   public
     constructor Create;
@@ -46,6 +48,9 @@ type
     function ServerVersion: Integer; override;
     function Dialect: TSqlDialect; override;
     procedure Cancel; override;
+    { for statements that somebody else wrote: everything but reading is refused, ATTACH and PRAGMA too.  Set it after
+      Connect; off, the program's own statements may use pragmas }
+    property SelectOnly: Boolean read FSelectOnly write SetSelectOnly;
   end;
 
 { the kind of a column by its declared type }
@@ -88,10 +93,29 @@ var
 begin
   s := TLiteSession(user);
   if times = 0 then s.FBusyMs := 0;
+  s.Poll;
   if s.FCancelled or (s.FBusyMs >= 5000) then exit(0);
   Sleep(20);
   Inc(s.FBusyMs, 20);
   Result := 1;
+end;
+
+function Progress(user: pointer): cint; cdecl;
+var
+  s: TLiteSession;
+begin
+  s := TLiteSession(user);
+  s.Poll;
+  Result := Ord(s.FCancelled);
+end;
+
+function Allow(user: pointer; code: cint; s1, s2, s3, s4: PAnsiChar): cint; cdecl;
+begin
+  case code of
+    SQLITE_SELECT, SQLITE_READ, SQLITE_FUNCTION, SQLITE_RECURSIVE: Result := SQLITE_OK;
+  else
+    Result := SQLITE_DENY;
+  end;
 end;
 
 { 15 digits where they say the same number, else up to 17 }
@@ -167,6 +191,7 @@ begin
   FConnected := True;
   ReadOnlySession := reading;
   sqlite3_busy_handler(db, @Busy, Pointer(Self));
+  sqlite3_progress_handler(db, 1000, @Progress, Pointer(Self));
   try
     { opening reads nothing: a file that is no database must be told now }
     Run('select count(*) from sqlite_master', nil, nil, cols);
@@ -182,8 +207,16 @@ begin
   EnterCriticalSection(FCancelLock);
   if FDb <> nil then sqlite3_close(FDb);
   FDb := nil;
+  FSelectOnly := False;
   LeaveCriticalSection(FCancelLock);
   FConnected := False;
+end;
+
+procedure TLiteSession.SetSelectOnly(yes: Boolean);
+begin
+  NeedConnection;
+  if yes then sqlite3_set_authorizer(FDb, @Allow, nil) else sqlite3_set_authorizer(FDb, nil, nil);
+  FSelectOnly := yes;
 end;
 
 function TLiteSession.Failure: EDbError;
@@ -280,6 +313,7 @@ begin
   cols := nil;
   NeedConnection;
   FCancelled := False;
+  NewStatement;
   text := sql;
   st := nil;
   tail := nil;

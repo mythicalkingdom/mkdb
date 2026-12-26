@@ -40,12 +40,18 @@ type
   end;
 
   TDbRowEvent = procedure(const row: TDbRow; var stop: Boolean) of object;
+  { asked now and then while a statement runs, on the thread that runs it; True stops the statement }
+  TDbWaitCheck = function: Boolean of object;
 
   TDbSession = class
   private
     FReadOnly: Boolean;
+    FOnWait: TDbWaitCheck;
+    FGivenUp: Boolean;           { OnWait has said stop for the running statement }
   protected
     FConnected: Boolean;
+    procedure NewStatement;
+    procedure Poll;              { asks OnWait, and cancels once when it says so }
     procedure NeedConnection;
     procedure Simple(const sql: string);             { a statement without parameters or rows }
     property ReadOnlySession: Boolean read FReadOnly write FReadOnly;
@@ -65,9 +71,22 @@ type
     procedure Cancel; virtual; abstract;             { from any thread }
     property Connected: Boolean read FConnected;
     property ReadOnly: Boolean read FReadOnly;
+    property OnWait: TDbWaitCheck read FOnWait write FOnWait;
   end;
 
 implementation
+
+procedure TDbSession.NewStatement;
+begin
+  FGivenUp := False;
+end;
+
+procedure TDbSession.Poll;
+begin
+  if FGivenUp or not Assigned(FOnWait) or not FOnWait() then exit;
+  FGivenUp := True;
+  Cancel;
+end;
 
 procedure TDbSession.NeedConnection;
 begin
