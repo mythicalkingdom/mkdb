@@ -305,7 +305,7 @@ var
   h, sub: TGrid;
   i, j, k, c, n: Integer;
   one: TDbValues;
-  sql, fkId, from, target, dest, alias: string;
+  sql, fkId, from, target, dest, acts, alias: string;
   pk: array of Integer;
   rowidTable: Boolean;
 
@@ -313,7 +313,7 @@ var
   begin
     if fkId = '' then exit;
     if dest <> '' then dest := ' (' + dest + ')';
-    Insert('FOREIGN KEY (' + from + ') REFERENCES ' + target + dest, cat[n].ForeignKeys, Length(cat[n].ForeignKeys));
+    Insert('FOREIGN KEY (' + from + ') REFERENCES ' + target + dest + acts, cat[n].ForeignKeys, Length(cat[n].ForeignKeys));
   end;
 
 begin
@@ -416,7 +416,7 @@ begin
       end;
 
       one[0] := DbText(cat[n].Name);
-      h.Ask(s, 'select id, seq, "table", "from", "to" from pragma_foreign_key_list(?1) order by id, seq', one);
+      h.Ask(s, 'select id, seq, "table", "from", "to", on_delete, on_update from pragma_foreign_key_list(?1) order by id, seq', one);
       fkId := '';
       from := '';
       dest := '';
@@ -429,6 +429,10 @@ begin
           target := h.S(j, 2);
           from := h.S(j, 3);
           dest := h.S(j, 4);
+          { said as PostgreSQL and MariaDB say it: only what is not the default }
+          acts := '';
+          if (h.S(j, 5) <> 'RESTRICT') and (h.S(j, 5) <> 'NO ACTION') then acts := ' ON DELETE ' + h.S(j, 5);
+          if (h.S(j, 6) <> 'RESTRICT') and (h.S(j, 6) <> 'NO ACTION') then acts := acts + ' ON UPDATE ' + h.S(j, 6);
         end
         else
         begin

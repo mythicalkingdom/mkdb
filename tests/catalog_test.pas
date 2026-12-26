@@ -82,6 +82,17 @@ begin
   Check(t.IsView and (Pos('price', t.ViewText) > 0) and (Length(t.Key) = 0), name + ': view');
 end;
 
+{ what a foreign key does when its target goes is part of what is said of it }
+procedure Actions(s: TDbSession; const name: string);
+var
+  t: TCatTable;
+begin
+  s.Exec('create table mother (id integer primary key)');
+  s.Exec('create table child (id integer primary key, m integer, foreign key (m) references mother (id) on delete cascade)');
+  t := Find(ReadCatalog(s), 'child');
+  Check((Length(t.ForeignKeys) = 1) and (Pos('ON DELETE CASCADE', t.ForeignKeys[0]) > 0), name + ': what happens on delete');
+end;
+
 var
   conn: TDbConn;
   s: TDbSession;
@@ -98,6 +109,7 @@ begin
   s := TLiteSession.Create;
   s.Connect(conn, '', False);
   Run(s, 'sqlite');
+  Actions(s, 'sqlite');
   s.Free;
 
   SetLength(list, 2);
