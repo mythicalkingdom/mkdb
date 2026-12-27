@@ -118,17 +118,37 @@ begin
   end;
 end;
 
+{$IFDEF WINDOWS}
+{ 64 bit Windows has no wider number than a Double, and there Free Pascal writes no more than 15 digits and
+  may read the last one wrongly: the C library does both exactly }
+function c_snprintf(buffer: PAnsiChar; size: PtrUInt; format: PAnsiChar): cint; cdecl; varargs; external 'msvcrt.dll' name '_snprintf';
+function c_strtod(text: PAnsiChar; rest: PPAnsiChar): Double; cdecl; external 'msvcrt.dll' name 'strtod';
+{$ENDIF}
+
+function RealValue(const s: string; out d: Double): Boolean;
+begin
+  Result := TryStrToFloat(s, d, Point);
+  {$IFDEF WINDOWS}
+  if Result then d := c_strtod(PAnsiChar(AnsiString(Trim(s))), nil);
+  {$ENDIF}
+end;
+
 { 15 digits where they say the same number, else up to 17 }
 function RealText(d: Double): string;
 var
   digits: Integer;
   back: Double;                     { compared as a Double: StrToFloat alone is compared more finely }
+  {$IFDEF WINDOWS}
+  buffer: array[0..63] of AnsiChar;
+  {$ENDIF}
 begin
   for digits := 15 to 17 do
   begin
     Result := FloatToStrF(d, ffGeneral, digits, 0, Point);
-    back := StrToFloat(Result, Point);
-    if back = d then exit;
+    {$IFDEF WINDOWS}
+    if (digits > 15) and (c_snprintf(@buffer[0], SizeOf(buffer), '%.*g', cint(digits), d) > 0) then Result := StrPas(@buffer[0]);
+    {$ENDIF}
+    if RealValue(Result, back) and (back = d) then exit;
   end;
 end;
 
@@ -337,7 +357,7 @@ begin
             if TryStrToInt64(params[i].Text, whole) then rc := sqlite3_bind_int64(st, n, whole)
             else rc := sqlite3_bind_text(st, n, PAnsiChar(params[i].Text), Length(params[i].Text), nil);
           dkFloat:
-            if TryStrToFloat(params[i].Text, d, Point) then rc := sqlite3_bind_double(st, n, d)
+            if RealValue(params[i].Text, d) then rc := sqlite3_bind_double(st, n, d)
             else rc := sqlite3_bind_text(st, n, PAnsiChar(params[i].Text), Length(params[i].Text), nil);
         else
           rc := sqlite3_bind_text(st, n, PAnsiChar(params[i].Text), Length(params[i].Text), nil);

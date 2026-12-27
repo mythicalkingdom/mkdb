@@ -61,19 +61,19 @@ function MySql(const sql: string; const params: TDbValues): RawByteString;
 implementation
 
 uses
-  dynlibs, {$IFDEF UNIX}BaseUnix{$ELSE}WinSock{$ENDIF}{$IFDEF LINUX}, sockets{$ENDIF};
+  ctypes, dynlibs, {$IFDEF UNIX}BaseUnix{$ELSE}Windows, WinSock{$ENDIF}{$IFDEF LINUX}, sockets{$ENDIF};
 
 type
   PMysql = Pointer;
   PRes = Pointer;
   PRow = ^PAnsiChar;
-  PLongs = ^PtrUInt;
+  PLongs = ^culong;          { C's unsigned long: 32 bits on 64 bit Windows, 64 on Linux }
   {$PACKRECORDS C}
   { the start of MYSQL_FIELD, the same in both libraries }
   PField = ^TField;
   TField = record
     Name, OrgName, Table, OrgTable, Db, Catalog, Def: PAnsiChar;
-    Length, MaxLength: PtrUInt;
+    Length, MaxLength: culong;
     NameLength, OrgNameLength, TableLength, OrgTableLength, DbLength, CatalogLength, DefLength: LongWord;
     Flags, Decimals, Charset: LongWord;
     Kind: LongInt;
@@ -88,16 +88,16 @@ var
   mysql_options: function(h: PMysql; option: LongInt; arg: Pointer): LongInt; cdecl;
   mysql_ssl_set: function(h: PMysql; key, cert, ca, capath, cipher: PAnsiChar): ByteBool; cdecl;
   mysql_get_ssl_cipher: function(h: PMysql): PAnsiChar; cdecl;
-  mysql_real_connect: function(h: PMysql; host, user, password, db: PAnsiChar; port: LongWord; socket: PAnsiChar; flags: PtrUInt): PMysql; cdecl;
+  mysql_real_connect: function(h: PMysql; host, user, password, db: PAnsiChar; port: LongWord; socket: PAnsiChar; flags: culong): PMysql; cdecl;
   mysql_errno: function(h: PMysql): LongWord; cdecl;
   mysql_error: function(h: PMysql): PAnsiChar; cdecl;
   mysql_close: procedure(h: PMysql); cdecl;
-  mysql_real_query: function(h: PMysql; q: PAnsiChar; len: PtrUInt): LongInt; cdecl;
+  mysql_real_query: function(h: PMysql; q: PAnsiChar; len: culong): LongInt; cdecl;
   mysql_get_socket: function(h: PMysql): PtrInt; cdecl;
-  mysql_send_query: function(h: PMysql; q: PAnsiChar; len: PtrUInt): LongInt; cdecl;
+  mysql_send_query: function(h: PMysql; q: PAnsiChar; len: culong): LongInt; cdecl;
   mysql_read_query_result: function(h: PMysql): ByteBool; cdecl;
-  mysql_thread_id: function(h: PMysql): PtrUInt; cdecl;
-  mysql_get_server_version: function(h: PMysql): PtrUInt; cdecl;
+  mysql_thread_id: function(h: PMysql): culong; cdecl;
+  mysql_get_server_version: function(h: PMysql): culong; cdecl;
   mysql_insert_id: function(h: PMysql): QWord; cdecl;
   mysql_affected_rows: function(h: PMysql): QWord; cdecl;
   mysql_use_result: function(h: PMysql): PRes; cdecl;
@@ -112,6 +112,7 @@ const
   OptCharset = 7;
   OptLocalInfile = 8;
   OptVerifyServerCert = 21;
+  OptPluginDir = 22;
   FoundRows = 2;              { an update counts the rows it matched, as the other databases do }
   FlagEnum = 256;
   FlagSet = 2048;
@@ -178,6 +179,27 @@ begin
     LeaveCriticalSection(LoadLock);
   end;
 end;
+
+{$IFDEF WINDOWS}
+{ the login plugins shipped beside the program: newer ways of logging in are not inside libmariadb.dll }
+function OwnPlugins: string;
+begin
+  Result := ExtractFilePath(ParamStr(0)) + 'plugin';
+end;
+
+{ a path as the C library opens it: in the system's own code page }
+function SystemName(const path: string): AnsiString;
+var
+  wide: UnicodeString;
+  n: Integer;
+begin
+  Result := '';
+  wide := UTF8Decode(path);
+  n := WideCharToMultiByte(CP_ACP, 0, PWideChar(wide), Length(wide), nil, 0, nil, nil);
+  SetLength(Result, n);
+  if n > 0 then WideCharToMultiByte(CP_ACP, 0, PWideChar(wide), Length(wide), PAnsiChar(Result), n, nil, nil);
+end;
+{$ENDIF}
 
 { something to read on the socket within a hundredth of a second }
 function Readable(socket: PtrInt): Boolean;
@@ -431,6 +453,9 @@ begin
   mysql_options(Result, OptConnectTimeout, @timeout);
   mysql_options(Result, OptCharset, PAnsiChar('utf8mb4'));
   mysql_options(Result, OptLocalInfile, @off);      { a server must not be able to ask for our files }
+  {$IFDEF WINDOWS}
+  if DirectoryExists(OwnPlugins) then mysql_options(Result, OptPluginDir, PAnsiChar(SystemName(OwnPlugins)));
+  {$ENDIF}
   enforce := (conn.SslMode = 'require') or (conn.SslMode = 'verify-ca') or (conn.SslMode = 'verify-full');
   if enforce then mysql_ssl_set(Result, nil, nil, nil, nil, nil);
   if conn.SslMode <> '' then             { '': as the library does, which may check the certificate by itself }

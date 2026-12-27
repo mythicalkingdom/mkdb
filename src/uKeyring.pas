@@ -16,12 +16,15 @@
 
 unit uKeyring;
 {$mode objfpc}{$H+}
-{ Database passwords in the desktop's keyring (the Secret Service, through libsecret, which is loaded when
-  first used).  A password belongs to an account "user@host:port/database", so it is only ever offered to
-  the server it was given for.  Nothing is written to a file.  On other systems than Linux there is no
-  keyring here yet (Windows: its Credential Manager would go here). }
+{ Database passwords in the system's keyring: on Linux the Secret Service (through libsecret, which is loaded
+  when first used), on Windows the Credential Manager.  A password belongs to an account "user@host:port/database", so it is only ever offered to
+  the server it was given for.  This program writes it to no file.  On other systems there is no keyring here yet. }
 
 interface
+
+const
+  { what the person knows it as }
+  KeyringName = {$IFDEF WINDOWS}'Windows Credential Manager'{$ELSE}'the keyring'{$ENDIF};
 
 var
   { the program's own name for its passwords, set before the first use }
@@ -206,6 +209,104 @@ begin
 end;
 
 {$ELSE}
+{$IFDEF WINDOWS}
+uses Windows, SysUtils;
+
+const
+  CredGeneric = 1;
+  KeptOnThisMachine = 2;          { for this user, not carried to other machines }
+  MostBytes = 2560;
+
+type
+  {$PACKRECORDS C}
+  TCredential = record
+    Flags, Kind: DWORD;
+    TargetName, Comment: PWideChar;
+    LastWritten: TFileTime;
+    BlobSize: DWORD;
+    Blob: PByte;
+    Persist, AttributeCount: DWORD;
+    Attributes: Pointer;
+    TargetAlias, UserName: PWideChar;
+  end;
+  PCredential = ^TCredential;
+  {$PACKRECORDS DEFAULT}
+
+function CredWriteW(credential: PCredential; flags: DWORD): BOOL; stdcall; external 'advapi32.dll';
+function CredReadW(target: PWideChar; kind, flags: DWORD; out credential: PCredential): BOOL; stdcall; external 'advapi32.dll';
+function CredDeleteW(target: PWideChar; kind, flags: DWORD): BOOL; stdcall; external 'advapi32.dll';
+procedure CredFree(buffer: Pointer); stdcall; external 'advapi32.dll';
+
+{ one list for every program's passwords, so the program's name goes in front }
+function Target(const schemaName, account: string): UnicodeString;
+begin
+  Result := UTF8Decode(schemaName + ':' + account);
+end;
+
+function KeyringAvailable: Boolean;
+begin
+  Result := True;
+end;
+
+function KeyringLookupAs(const schemaName, account: string): string;
+var
+  c: PCredential;
+  name: UnicodeString;
+  bytes: AnsiString;
+begin
+  Result := '';
+  name := Target(schemaName, account);
+  c := nil;
+  if not CredReadW(PWideChar(name), CredGeneric, 0, c) then exit;
+  SetString(bytes, PAnsiChar(c^.Blob), c^.BlobSize);
+  CredFree(c);
+  Result := bytes;
+end;
+
+function KeyringStore(const account, labelText, password: string; out why: string): Boolean;
+var
+  c: TCredential;
+  name, user, comment: UnicodeString;
+  bytes: AnsiString;
+begin
+  Result := False;
+  why := 'the password is too long for Windows Credential Manager';
+  bytes := password;
+  if Length(bytes) > MostBytes then exit;
+  name := Target(KeyringSchema, account);
+  user := UTF8Decode(account);
+  comment := UTF8Decode(labelText);
+  FillChar(c, SizeOf(c), 0);
+  c.Kind := CredGeneric;
+  c.TargetName := PWideChar(name);
+  c.UserName := PWideChar(user);
+  c.Comment := PWideChar(comment);
+  c.BlobSize := Length(bytes);
+  c.Blob := PByte(PAnsiChar(bytes));
+  c.Persist := KeptOnThisMachine;
+  Result := CredWriteW(@c, 0);
+  if Result then why := '' else why := Trim(SysErrorMessage(GetLastError));
+end;
+
+procedure KeyringForgetAs(const schemaName, account: string);
+var
+  name: UnicodeString;
+begin
+  name := Target(schemaName, account);
+  CredDeleteW(PWideChar(name), CredGeneric, 0);
+end;
+
+function KeyringLookup(const account: string): string;
+begin
+  Result := KeyringLookupAs(KeyringSchema, account);
+end;
+
+procedure KeyringForget(const account: string);
+begin
+  KeyringForgetAs(KeyringSchema, account);
+end;
+
+{$ELSE}
 
 function KeyringAvailable: Boolean;
 begin
@@ -236,6 +337,7 @@ procedure KeyringForget(const account: string);
 begin
 end;
 
+{$ENDIF}
 {$ENDIF}
 
 end.

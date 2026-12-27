@@ -65,6 +65,12 @@ type
 var
   Lib: TLibHandle = NilHandle;
   LoadLock: TRTLCriticalSection;
+  {$IFDEF WINDOWS}
+  { on Windows, two connections made at the same moment before any other has been made end the program from
+    inside the library: until one has been through, they go one at a time }
+  FirstLock: TRTLCriticalSection;
+  FirstDone: Boolean = False;
+  {$ENDIF}
   PQconnectdbParams: function(keywords, values: PPAnsi; expand: Integer): PConn; cdecl;
   PQstatus: function(c: PConn): Integer; cdecl;
   PQtransactionStatus: function(c: PConn): Integer; cdecl;
@@ -285,6 +291,19 @@ begin
   Setting('tcp_user_timeout', '30000');
   Setting('client_encoding', 'UTF8');
   if conn.AppName <> '' then Setting('application_name', conn.AppName) else Setting('application_name', 'mkdb');
+  {$IFDEF WINDOWS}
+  if not FirstDone then
+  begin
+    EnterCriticalSection(FirstLock);
+    try
+      FConn := PQconnectdbParams(@keys[0], @vals[0], 0);
+      FirstDone := PQstatus(FConn) = ConnectionOk;
+    finally
+      LeaveCriticalSection(FirstLock);
+    end;
+  end
+  else
+  {$ENDIF}
   FConn := PQconnectdbParams(@keys[0], @vals[0], 0);       { 0: the database name is never read as more settings }
   if PQstatus(FConn) <> ConnectionOk then
   begin
@@ -586,6 +605,12 @@ end;
 
 initialization
   InitCriticalSection(LoadLock);
+  {$IFDEF WINDOWS}
+  InitCriticalSection(FirstLock);
+  {$ENDIF}
 finalization
+  {$IFDEF WINDOWS}
+  DoneCriticalSection(FirstLock);
+  {$ENDIF}
   DoneCriticalSection(LoadLock);
 end.

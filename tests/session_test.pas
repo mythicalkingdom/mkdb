@@ -700,6 +700,11 @@ begin
 end;
 
 begin
+  {$IFDEF WINDOWS}
+  { as the programs with windows do (the LCL sets it): strings are UTF-8 }
+  SetMultiByteConversionCodePage(CP_UTF8);
+  SetMultiByteRTLFileSystemCodePage(CP_UTF8);
+  {$ENDIF}
   Got := TRows.Create;
   if ParamStr(1) = 'deadline' then
   begin
